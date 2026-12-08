@@ -419,3 +419,5 @@ details.card summary { font-weight: 700; cursor: pointer; }
 .calcard details p { margin: 6px 0; }
 
 .teamtable .tname { font-weight: 700; line-height: 1.25; }
+.calbtns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.calbtns .btn { flex: 1 1 calc(50% - 8px); }
