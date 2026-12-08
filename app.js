@@ -54,21 +54,36 @@ function until(iso) {
 
 const DAYS = [['mon', 'Mon'], ['tue', 'Tue'], ['wed', 'Wed'], ['thu', 'Thu'], ['fri', 'Fri'], ['sat', 'Sat'], ['sun', 'Sun']];
 // Hourly availability blocks: each key is "<day>-<HH>", e.g. "tue-07" = Tuesday 7–8am.
-const HOURS = Array.from({ length: 16 }, (_, i) => 6 + i); // 6am … 9pm start (last block 9–10pm)
+// Court opening hours (decimal hours, 6.5 = 6:30am). Can be overridden with CONFIG.courtHours.
+const COURT_HOURS = CONFIG.courtHours || {
+  mon: [6.5, 22], tue: [6.5, 22], wed: [6.5, 22], thu: [6.5, 22], fri: [6.5, 21], sat: [9, 18], sun: [9, 18],
+};
+const OPEN_FROM = Math.floor(Math.min(...Object.values(COURT_HOURS).map(([o]) => o)));
+const OPEN_TO = Math.ceil(Math.max(...Object.values(COURT_HOURS).map(([, c]) => c)));
+const HOURS = Array.from({ length: OPEN_TO - OPEN_FROM }, (_, i) => OPEN_FROM + i);
 const hh = (h) => String(h).padStart(2, '0');
-const fmtHour = (h) => (h === 12 ? '12pm' : h > 12 ? `${h - 12}pm` : `${h}am`);
+const isOpen = (d, h) => { const [o, c] = COURT_HOURS[d] || [0, 0]; return h + 1 > o && h < c; };
+const slotStart = (d, h) => Math.max(h, COURT_HOURS[d][0]);
+const slotEnd = (d, h) => Math.min(h + 1, COURT_HOURS[d][1]);
+function fmtClock(t, withPeriod = true) {
+  const h = Math.floor(t), m = Math.round((t - h) * 60);
+  const h12 = h % 12 === 0 ? 12 : h % 12;
+  return `${h12}${m ? ':' + String(m).padStart(2, '0') : ''}${withPeriod ? (h < 12 ? 'am' : 'pm') : ''}`;
+}
+/** Row label: the earliest start time used in that hour across the week (e.g. "6:30am"). */
+const rowLabel = (h) => fmtClock(Math.min(...DAYS.filter(([d]) => isOpen(d, h)).map(([d]) => slotStart(d, h))));
 const LEGACY_SLOTS = { am: [6, 7, 8, 9], lunch: [11, 12, 13], pm: [17, 18, 19, 20, 21] };
-/** Converts any old Early/Lunch/Evening keys to hourly keys and removes duplicates. */
+/** Converts old Early/Lunch/Evening keys to hourly keys, drops hours when courts are closed, removes duplicates. */
 function normAvail(av) {
   const out = new Set();
   for (const k of av || []) {
     const [d, slot] = k.split('-');
-    if (LEGACY_SLOTS[slot]) LEGACY_SLOTS[slot].forEach((h) => out.add(`${d}-${hh(h)}`));
-    else out.add(k);
+    const hours = LEGACY_SLOTS[slot] || [Number(slot)];
+    hours.forEach((h) => { if (isOpen(d, h)) out.add(`${d}-${hh(h)}`); });
   }
   return [...out];
 }
-/** "Tue 7–9am, Thu 6–7pm" style summary of a list of hourly keys. */
+/** "Tue 7–9am, Thu 6:30–8am" style summary of a list of hourly keys. */
 function describeAvail(av) {
   const parts = [];
   for (const [d, label] of DAYS) {
@@ -77,9 +92,9 @@ function describeAvail(av) {
     while (i < hours.length) {
       let j = i;
       while (j + 1 < hours.length && hours[j + 1] === hours[j] + 1) j++;
-      const from = hours[i], to = hours[j] + 1;
+      const from = slotStart(d, hours[i]), to = slotEnd(d, hours[j]);
       const samePeriod = (from < 12) === (to < 12);
-      parts.push(`${label} ${samePeriod ? fmtHour(from).replace(/am|pm/, '') : fmtHour(from)}–${fmtHour(to)}`);
+      parts.push(`${label} ${fmtClock(from, !samePeriod)}–${fmtClock(to)}`);
       i = j + 1;
     }
   }
@@ -599,26 +614,36 @@ function newGameView(q) {
 // ---------------------------------------------------------------------
 function availabilityGrid(selected = [], editable = false) {
   const sel = new Set(normAvail(selected));
+  const weekend = (d) => (d === 'sat' || d === 'sun' ? ' wknd' : '');
   const head = DAYS.map(([d, l]) => editable
-    ? `<button type="button" class="dh" data-col="${d}" title="Select all of ${l}">${l}</button>`
-    : `<span class="dh">${l}</span>`).join('');
-  const rows = HOURS.map((h) => `
-    ${editable
-      ? `<button type="button" class="sh" data-row="${hh(h)}" title="Select ${fmtHour(h)} every day">${fmtHour(h)}</button>`
-      : `<span class="sh">${h % 3 === 0 ? fmtHour(h) : ''}</span>`}
-    ${DAYS.map(([d, l]) => {
+    ? `<button type="button" class="dh${weekend(d)}" data-col="${d}" title="Select all of ${l}">${l}</button>`
+    : `<span class="dh${weekend(d)}">${l.slice(0, editable ? 3 : 1)}</span>`).join('');
+  const rows = HOURS.map((h) => {
+    const label = rowLabel(h);
+    const showLabel = editable || h === HOURS[0] || h % 3 === 0;
+    const lab = editable
+      ? `<button type="button" class="sh" data-row="${hh(h)}" title="Select ${label} on every day">${label}</button>`
+      : `<span class="sh">${showLabel ? label : ''}</span>`;
+    const cells = DAYS.map(([d, l]) => {
+      if (!isOpen(d, h)) return `<span class="cell shut" title="Courts closed"></span>`;
       const key = `${d}-${hh(h)}`;
       const on = sel.has(key);
+      const time = `${fmtClock(slotStart(d, h))}–${fmtClock(slotEnd(d, h))}`;
       return editable
-        ? `<button type="button" class="cell ${on ? 'on' : ''}" data-cell="${key}" aria-pressed="${on}" aria-label="${l} ${fmtHour(h)}"></button>`
-        : `<span class="cell ${on ? 'on' : ''}"></span>`;
-    }).join('')}`).join('');
+        ? `<button type="button" class="cell${on ? ' on' : ''}" data-cell="${key}" aria-pressed="${on}" aria-label="${l} ${time}" title="${l} ${time}"></button>`
+        : `<span class="cell${on ? ' on' : ''}" title="${l} ${time}"></span>`;
+    }).join('');
+    return lab + cells;
+  }).join('');
   return `
-    <div class="avail ${editable ? 'edit' : 'view'}">
-      <span></span>${head}${rows}
-    </div>
-    ${editable ? `<div class="availtools small muted"><span>Tap a block, an hour or a day. On a computer you can click and drag.</span>
-      <button type="button" class="linkbtn" data-avail-clear>Clear all</button></div>` : ''}`;
+    <div class="availwrap">
+      <div class="avail ${editable ? 'edit' : 'view'}"><span class="corner"></span>${head}${rows}</div>
+      <div class="availkey small muted">
+        <span><i class="sw on"></i>Free</span><span><i class="sw"></i>Not free</span><span><i class="sw shut"></i>Courts closed</span>
+        ${editable ? '<button type="button" class="linkbtn" data-avail-clear>Clear all</button>' : ''}
+      </div>
+      ${editable ? '<p class="small muted availhint">Tap an hour to choose it. Tap a day or a time to fill the whole column or row. On a computer you can click and drag.</p>' : ''}
+    </div>`;
 }
 
 function playersView() {
