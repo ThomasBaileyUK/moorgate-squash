@@ -2009,16 +2009,27 @@ function calendarCard() {
   if (S.calToken === 'error') return `<section class="card calcard"><h3>Calendar</h3><p class="small muted">Calendar feed isn't set up yet (${esc(S.calError || '')}).</p></section>`;
   const https = `${CONFIG.SUPABASE_URL}/functions/v1/calendar?token=${S.calToken}`;
   const webcal = https.replace(/^https:/, 'webcal:');
+  const name = encodeURIComponent(CONFIG.appName);
+  const ua = navigator.userAgent;
+  const apple = /iphone|ipad|ipod|macintosh/i.test(ua);
+  const android = /android/i.test(ua);
+  // One-tap subscribe links. The Outlook buttons also copy the link, in case Outlook doesn't pre-fill it.
+  const opts = {
+    apple: `<a class="btn sm calbtn" href="${webcal}">Apple Calendar</a>`,
+    google: `<a class="btn sm calbtn" href="https://calendar.google.com/calendar/render?cid=${encodeURIComponent(webcal)}" target="_blank" rel="noopener">Google Calendar</a>`,
+    outlook: `<a class="btn sm calbtn" data-copy="${esc(https)}" href="https://outlook.live.com/calendar/0/addfromweb?url=${encodeURIComponent(https)}&name=${name}" target="_blank" rel="noopener">Outlook (personal)</a>`,
+    work: `<a class="btn sm calbtn" data-copy="${esc(https)}" href="https://outlook.office.com/calendar/0/addfromweb?url=${encodeURIComponent(https)}&name=${name}" target="_blank" rel="noopener">Outlook (work / Microsoft 365)</a>`,
+  };
+  const order = apple ? ['apple', 'google', 'outlook', 'work'] : android ? ['google', 'outlook', 'work', 'apple'] : ['outlook', 'work', 'google', 'apple'];
   return `
     <section class="card calcard">
       <h3>Add your games to your calendar</h3>
-      <p class="small">Booked games, open courts and play-by dates appear automatically and stay up to date.</p>
-      <div class="btns">
-        <a class="btn sm primary" href="${webcal}">iPhone / Mac calendar</a>
-        <button class="btn sm" data-action="copyText" data-text="${esc(https)}">Copy link for Google / Outlook</button>
-      </div>
-      <details class="small"><summary>How to add it to Google Calendar</summary>
-        <p>On a computer, open Google Calendar → <b>Other calendars +</b> → <b>From URL</b>, paste the link and click <b>Add calendar</b>. It then shows on your phone too.</p>
+      <p class="small">Pick the calendar you use. Booked games, open courts and play-by dates then appear automatically and stay up to date on your phone and computer.</p>
+      <div class="calbtns">${order.map((k, i) => opts[k].replace('btn sm calbtn', `btn sm calbtn${i === 0 ? ' primary' : ''}`)).join('')}</div>
+      <details class="small"><summary>Trouble adding it?</summary>
+        <p><b>Google:</b> confirm with <b>Add</b> in the box that opens. On a phone, if the Google page won't open properly, do it once on a computer; it then syncs to the Google Calendar app.</p>
+        <p><b>Outlook:</b> the link is also copied, so if the box opens empty, paste it in (<b>Add calendar → Subscribe from web</b>) and choose <b>Import</b>. It then appears in the Outlook app on your phone too.</p>
+        <p><button class="linkbtn" data-action="copyText" data-text="${esc(https)}">Copy my calendar link</button> for any other calendar app.</p>
         <p>Keep the link private: anyone with it can see your squash games. <button class="linkbtn" data-action="resetCalendar">Make a new link</button></p>
       </details>
     </section>`;
@@ -2178,6 +2189,11 @@ document.addEventListener('click', (e) => {
   if (!el) return;
   if (el.type !== 'checkbox') e.preventDefault();
   actions[el.dataset.action]?.(el);
+});
+
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[data-copy]');
+  if (a && navigator.clipboard) navigator.clipboard.writeText(a.dataset.copy).then(() => toast('Calendar link copied too, in case you need to paste it.')).catch(() => {});
 });
 
 document.addEventListener('input', (e) => {
