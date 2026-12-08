@@ -488,7 +488,7 @@ function authView() {
     body = `
       <form data-form="signin" class="card form">
         <h2>Sign in</h2>
-        <label>Membership number <input name="id" required autocomplete="username" inputmode="text" placeholder="e.g. 12345678"></label>
+        <label>Email <input name="id" type="${DEMO ? 'text' : 'email'}" required autocomplete="username" inputmode="email" placeholder="you@example.com"></label>
         <label>Password <input name="password" type="password" required autocomplete="current-password"></label>
         <button class="btn primary wide">Sign in</button>
         <p class="small center"><a href="#" data-action="authMode" data-mode="forgot">Forgot password?</a></p>
@@ -497,7 +497,7 @@ function authView() {
       ${DEMO ? `
         <div class="card">
           <h3>Try the demo as a member</h3>
-          <p class="small muted">Password for all demo players: <b>${store.demoPassword}</b></p>
+          <p class="small muted">Tap a player to sign in as them (in the demo, players sign in with their member number and the password <b>${store.demoPassword}</b>).</p>
           <div class="list">
             ${demoAccounts.map((a) => `
               <button class="row btnrow" data-action="demoLogin" data-id="${a.member_no}">
@@ -511,10 +511,11 @@ function authView() {
       <form data-form="signup" class="card form">
         <h2>Create your account</h2>
         <label>Full name <input name="name" required autocomplete="name" maxlength="40"></label>
-        <label>Virgin Active membership number <input name="memberNo" required pattern="[A-Za-z0-9]{4,20}" title="4–20 letters or numbers" placeholder="This is your login ID"></label>
-        <label>Email <span class="muted small">(only used to reset your password)</span>
+        <label>Email <span class="muted small">(you sign in with this)</span>
           <input name="email" type="email" required autocomplete="email" ${DEMO ? 'value="demo@example.com"' : ''}></label>
         <label>Password <input name="password" type="password" minlength="6" required autocomplete="new-password"></label>
+        <label>Virgin Active membership number <span class="muted small">(optional)</span>
+          <input name="memberNo" pattern="[A-Za-z0-9]{4,20}" title="4–20 letters or numbers" placeholder="Helps the club recognise you"></label>
         <h3>Your starting level</h3>
         <p class="small muted">Answer honestly. Your level then moves with every competitive result.</p>
         ${assessment}
@@ -634,6 +635,7 @@ function playView() {
       <a href="#/player/${m.id}" class="mylvl">${badge(m, 'lg')}<span class="small muted">${reliabilityLabel(m.reliability)}</span></a>
     </section>
 
+    ${installCard({ dismissable: true })}
     ${pushPrompt()}
 
     ${invites.length ? `<h2 class="sec">Invites for you</h2>${invites.map(inviteCard).join('')}` : ''}
@@ -1853,13 +1855,11 @@ function meView() {
   const m = me();
   const mine = matchesOf(m.id, { confirmedOnly: false });
   const pending = mine.filter((x) => x.status !== 'confirmed');
-  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  const standalone = window.matchMedia?.('(display-mode: standalone)').matches || navigator.standalone;
   return layout(`
     <section class="card profile">
       ${avatar(m, 'xl')}
       <h1>${esc(m.name)}</h1>
-      <p class="muted small">Member ${esc(m.member_no)}</p>
+      ${m.member_no ? `<p class="muted small">Member ${esc(m.member_no)}</p>` : ''}
       <div class="bigstats">
         <div>${badge(m, 'lg')}<span>${levelLabel(m.level)}</span></div>
         <div><b>${m.reliability}%</b><span>${reliabilityLabel(m.reliability)}</span></div>
@@ -1867,6 +1867,8 @@ function meView() {
       </div>
       <a class="btn sm" href="#/player/${m.id}">View my public profile & level chart</a>
     </section>
+
+    ${installCard()}
 
     ${pending.length ? `<h2 class="sec">Waiting on confirmation</h2><div class="list">${pending.map((x) => matchRow(x, m.id)).join('')}</div>` : ''}
 
@@ -1883,13 +1885,6 @@ function meView() {
         ${fans.length ? `<p class="small"><b>Added you:</b> ${fans.map((p) => `<a href="#/player/${p.id}">${esc(p.name)}</a>`).join(', ')}</p>` : ''}`;
     })()}
 
-    ${!standalone ? `
-      <section class="card install">
-        <h3>Put it on your home screen</h3>
-        ${isIOS
-          ? '<p>In Safari, tap the <b>Share</b> button, then <b>Add to Home Screen</b>. It then opens full-screen like an app.</p>'
-          : '<p>On iPhone, open this page in Safari, tap <b>Share</b> → <b>Add to Home Screen</b>. On Android, use the browser menu → <b>Install app</b>.</p>'}
-      </section>` : ''}
 
     <h2 class="sec">Edit profile</h2>
     <form data-form="profile" class="card form">
@@ -1916,14 +1911,19 @@ function meView() {
 
 function notificationsView() {
   const list = S.data.notifications;
-  if (list.some((n) => !n.read)) setTimeout(() => store.markNotificationsRead().catch(() => {}), 1500);
+  const unread = list.filter((n) => !n.read);
+  if (unread.length) {
+    S.justRead = new Set(unread.map((n) => n.id));   // keep them highlighted while you're looking
+    unread.forEach((n) => { n.read = true; });       // clears the badge straight away
+    store.markNotificationsRead().catch(() => {});
+  } else if (!S.justRead) S.justRead = new Set();
   const icon = { joined: '🎾', left: '↩︎', cancelled: '✕', confirm: '?', confirmed: '✓', disputed: '!', reminder: '⏰', league: '🏆',
     invite: '⚔︎', invite_reply: '✉︎', friend: '★', matchup: '🆚', due: '⏳', tournament: '🏆', suggest: '💡', callout: '📣', team: '👥' };
   return layout(`
     <h1>Notifications</h1>
     <div class="list">
       ${list.length ? list.map((n) => `
-        <a class="row card notif ${n.read ? '' : 'unread'}" href="${esc(n.link || '#/')}">
+        <a class="row card notif ${S.justRead?.has(n.id) ? 'unread' : ''}" href="${esc(n.link || '#/')}">
           <span class="nicon">${icon[n.kind] || '•'}</span>
           <span class="grow">${esc(n.body)}<br><span class="small muted">${ago(n.created_at)}</span></span>
         </a>`).join('') : empty("You're all caught up.")}
@@ -2032,6 +2032,67 @@ function calendarCard() {
         <p><button class="linkbtn" data-action="copyText" data-text="${esc(https)}">Copy my calendar link</button> for any other calendar app.</p>
         <p>Keep the link private: anyone with it can see your squash games. <button class="linkbtn" data-action="resetCalendar">Make a new link</button></p>
       </details>
+    </section>`;
+}
+
+// ---------------------------------------------------------------------
+// "Get the app" card: hidden once the app is installed
+// ---------------------------------------------------------------------
+const ICON = {
+  share: '<svg viewBox="0 0 24 24"><path d="M12 3v12M7.5 7.5 12 3l4.5 4.5M6 11H5a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-8a1 1 0 0 0-1-1h-1"/></svg>',
+  add: '<svg viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="M12 8.5v7M8.5 12h7"/></svg>',
+  dots: '<svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>',
+  home: '<svg viewBox="0 0 24 24"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M10.5 18.5h3"/></svg>',
+  tick: '<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
+};
+let deferredInstall = null;
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; if (S.data) render(); });
+window.addEventListener('appinstalled', () => { markInstalled(); });
+function markInstalled() { try { localStorage.setItem('msq-installed', '1'); } catch { /* ignore */ } deferredInstall = null; if (S.data) render(); }
+function appInstalled() {
+  if (isStandalone()) { try { localStorage.setItem('msq-installed', '1'); } catch { /* ignore */ } return true; }
+  try { return localStorage.getItem('msq-installed') === '1'; } catch { return false; }
+}
+// Android Chrome can tell us if the app is already installed
+if (navigator.getInstalledRelatedApps) {
+  navigator.getInstalledRelatedApps().then((apps) => { if (apps && apps.length) markInstalled(); }).catch(() => {});
+}
+
+function installCard({ dismissable = false } = {}) {
+  if (appInstalled()) return '';
+  if (dismissable) { try { if (localStorage.getItem('msq-install-hidden') === '1') return ''; } catch { /* ignore */ } }
+  const ua = navigator.userAgent;
+  const ios = /iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1);
+  const android = /android/i.test(ua);
+  const step = (n, icon, html) => `<li><span class="istep">${n}</span><span class="iicon">${icon}</span><span class="grow">${html}</span></li>`;
+  let how;
+  if (ios) {
+    how = `<ol class="isteps">
+      ${step(1, ICON.share, `Tap the <b>Share</b> button ${/ipad/i.test(ua) ? 'at the top' : 'at the bottom'} of Safari`)}
+      ${step(2, ICON.add, 'Scroll down and tap <b>Add to Home Screen</b>')}
+      ${step(3, ICON.tick, 'Tap <b>Add</b>, then open it from your home screen')}
+    </ol>`;
+  } else if (android && deferredInstall) {
+    how = `<button class="btn primary wide ibtn" data-action="installApp">${ICON.home} Install the app</button>`;
+  } else if (android) {
+    how = `<ol class="isteps">
+      ${step(1, ICON.dots, 'Tap the <b>⋮ menu</b> at the top right of Chrome')}
+      ${step(2, ICON.add, 'Tap <b>Add to Home screen</b> or <b>Install app</b>')}
+      ${step(3, ICON.tick, 'Tap <b>Install</b>, then open it from your home screen')}
+    </ol>`;
+  } else {
+    how = `<p class="ilead">Open <b>${esc(location.host)}</b> on your phone and you'll get a one-minute guide to add it to your home screen.</p>`;
+  }
+  return `
+    <section class="installcard">
+      <div class="ihead">
+        <img src="icons/icon-192.png" alt="" class="iappicon">
+        <div class="grow"><b>Get the app on your phone</b><span>Free · no app store needed</span></div>
+        ${dismissable ? '<button class="iclose" data-action="hideInstall" aria-label="Hide">✕</button>' : ''}
+      </div>
+      <div class="iperks"><span>📲 Opens full-screen</span><span>🔔 Game notifications</span><span>⚡ One tap away</span></div>
+      ${how}
+      ${ios || android ? '<button class="linkbtn idone" data-action="installedApp">I\'ve added it – hide this</button>' : ''}
     </section>`;
 }
 
@@ -2177,6 +2238,14 @@ const actions = {
   callOut: (el) => act(() => store.callOut(el.dataset.id), null, (n) => toast(n ? `Sent to ${n} player${n === 1 ? '' : 's'}. First to join plays!` : 'Nobody matched this time yet.')),
   resetCalendar: async () => (await ask('Make a new calendar link? The old one stops working, so you\'ll need to re-add it to your calendar.', 'New link'))
     && act(async () => { S.calToken = await store.resetCalendarToken(); }, 'New calendar link made.'),
+  installApp: async () => {
+    if (!deferredInstall) return;
+    deferredInstall.prompt();
+    const choice = await deferredInstall.userChoice.catch(() => null);
+    if (choice?.outcome === 'accepted') { markInstalled(); toast('Installed! Open it from your home screen.'); }
+  },
+  installedApp: () => { markInstalled(); toast("Great – open it from your home screen. Turn on notifications in Me."); },
+  hideInstall: () => { try { localStorage.setItem('msq-install-hidden', '1'); } catch { /* ignore */ } render(); },
   enablePush: () => act(enablePush, 'Notifications are on for this device.'),
   disablePush: () => act(disablePush, 'Notifications turned off for this device.'),
   dismissPush: () => { try { localStorage.setItem('msq-push-dismissed', '1'); } catch { /* ignore */ } render(); },

@@ -27,9 +27,9 @@ export const store = {
   },
 
   async signUp({ memberNo, name, email, password, level }) {
-    memberNo = memberNo.trim();
-    if (check(await sb.rpc('member_no_taken', { p_member: memberNo }))) {
-      throw new Error('That membership number already has an account. Try signing in.');
+    memberNo = (memberNo || '').trim();
+    if (memberNo && check(await sb.rpc('member_no_taken', { p_member: memberNo }))) {
+      throw new Error('That membership number already has an account. Try signing in with your email.');
     }
     const data = check(await sb.auth.signUp({
       email: email.trim().toLowerCase(),
@@ -45,9 +45,10 @@ export const store = {
     let email = idOrEmail.trim();
     if (!email.includes('@')) {
       email = check(await sb.rpc('email_for_member', { p_member: email, p_password: password }));
-      if (!email) throw new Error('Membership number or password not recognised.');
+      if (!email) throw new Error('Email or password not recognised.');
     }
-    check(await sb.auth.signInWithPassword({ email, password }));
+    const { error } = await sb.auth.signInWithPassword({ email, password });
+    if (error) throw new Error(/invalid login/i.test(error.message) ? 'Email or password not recognised.' : error.message);
   },
 
   async signOut() { await sb.auth.signOut(); },

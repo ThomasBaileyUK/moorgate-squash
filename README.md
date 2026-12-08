@@ -2,7 +2,7 @@
 
 A free, installable web app for Virgin Active Moorgate members to find squash partners, post open courts, run leagues and track Padel-style levels.
 
-- **Hosting:** GitHub Pages (free)
+- **Hosting:** Cloudflare Pages at https://moorgate-squash.pages.dev (free). Files live on GitHub; every upload there redeploys automatically. Old github.io links forward to the new address.
 - **Database and logins:** Supabase free tier (free, no card needed)
 - **On iPhone:** open the site in Safari → Share → **Add to Home Screen**. It then opens full-screen with its own icon, like an app.
 

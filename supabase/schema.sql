@@ -13,7 +13,7 @@ create extension if not exists pgcrypto;
 
 create table if not exists public.profiles (
   id            uuid primary key references auth.users on delete cascade,
-  member_no     text not null unique,
+  member_no     text unique,          -- optional Virgin Active membership number
   name          text not null,
   contact       text,                       -- optional phone / WhatsApp / email, visible to members
   bio           text,
@@ -326,6 +326,9 @@ $$;
 -- New user -> profile (sign-up passes name, member_no, level as metadata)
 -- ---------------------------------------------------------------------
 
+-- Membership numbers are optional: members sign in with their email
+alter table public.profiles alter column member_no drop not null;
+
 create or replace function public.handle_new_user()
 returns trigger language plpgsql security definer set search_path = public as $$
 declare
@@ -335,7 +338,7 @@ begin
   insert into public.profiles (id, member_no, name, level, start_level)
   values (
     new.id,
-    coalesce(new.raw_user_meta_data->>'member_no', split_part(new.email, '@', 1)),
+    nullif(trim(coalesce(new.raw_user_meta_data->>'member_no', '')), ''),
     coalesce(nullif(new.raw_user_meta_data->>'name',''), 'New player'),
     round(lvl, 2), round(lvl, 2)
   );

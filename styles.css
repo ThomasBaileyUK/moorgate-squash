@@ -421,3 +421,24 @@ details.card summary { font-weight: 700; cursor: pointer; }
 .teamtable .tname { font-weight: 700; line-height: 1.25; }
 .calbtns { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .calbtns .btn { flex: 1 1 calc(50% - 8px); }
+
+/* ---------- get the app ---------- */
+.installcard { background: linear-gradient(160deg, #1d2430 0%, var(--ink) 70%); color: #fff; border-radius: var(--radius); padding: 16px; margin-bottom: 12px; box-shadow: var(--shadow); position: relative; overflow: hidden; }
+.installcard::after { content: ""; position: absolute; right: -40px; bottom: -40px; width: 140px; height: 140px; border-radius: 50%; border: 3px solid rgba(214, 40, 57, .55); pointer-events: none; }
+.ihead { display: flex; align-items: center; gap: 12px; }
+.ihead b { display: block; font-size: 1.08rem; }
+.ihead span { color: #c8ccd3; font-size: .8rem; }
+.iappicon { width: 52px; height: 52px; border-radius: 13px; box-shadow: 0 4px 14px rgba(0, 0, 0, .35); flex: none; }
+.iclose { background: none; border: 0; color: #c8ccd3; font-size: 1rem; cursor: pointer; padding: 4px; align-self: flex-start; }
+.iperks { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0; }
+.iperks span { background: rgba(255, 255, 255, .09); border-radius: 999px; padding: 4px 10px; font-size: .75rem; font-weight: 600; }
+.isteps { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; position: relative; z-index: 1; }
+.isteps li { display: flex; align-items: center; gap: 10px; background: #fff; color: var(--ink); border-radius: 12px; padding: 10px 12px; font-size: .9rem; }
+.istep { flex: none; width: 22px; height: 22px; border-radius: 50%; background: var(--red); color: #fff; font-size: .75rem; font-weight: 800; display: grid; place-items: center; }
+.iicon { flex: none; width: 34px; height: 34px; border-radius: 9px; background: var(--wall); display: grid; place-items: center; color: #0a7aff; }
+.iicon svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
+.iicon svg circle { fill: currentColor; stroke: none; }
+.ibtn { position: relative; z-index: 1; }
+.ibtn svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2; }
+.ilead { margin: 0; color: #e6e8eb; font-size: .9rem; position: relative; z-index: 1; }
+.idone { color: #9ec5ff; margin-top: 8px; position: relative; z-index: 1; }

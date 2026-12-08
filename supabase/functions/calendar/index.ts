@@ -98,7 +98,7 @@ Deno.serve(async (req: Request) => {
   const feed = await res.json();
   if (!feed) return new Response('This calendar link has been reset. Get the new one from the app.', { status: 404 });
 
-  const appUrl = Deno.env.get('APP_URL') ?? 'https://thomasbaileyuk.github.io/moorgate-squash/';
+  const appUrl = Deno.env.get('APP_URL') ?? 'https://moorgate-squash.pages.dev/';
   return new Response(buildIcs(feed as Feed, appUrl), {
     headers: {
       'Content-Type': 'text/calendar; charset=utf-8',

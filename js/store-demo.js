@@ -621,9 +621,12 @@ export const store = {
 
   async signUp({ memberNo, name, email, password, level }) {
     const d = db();
-    memberNo = memberNo.trim();
-    if (d.profiles.some((p) => p.member_no.toUpperCase() === memberNo.toUpperCase())) {
-      throw new Error('That membership number already has an account. Try signing in.');
+    memberNo = (memberNo || '').trim() || null;
+    if (memberNo && d.profiles.some((p) => (p.member_no || '').toUpperCase() === memberNo.toUpperCase())) {
+      throw new Error('That membership number already has an account. Try signing in with your email.');
+    }
+    if (Object.values(d.emails).some((e) => (e || '').toLowerCase() === email.trim().toLowerCase())) {
+      throw new Error('That email already has an account. Try signing in.');
     }
     const id = uuid();
     d.profiles.push({
@@ -640,9 +643,9 @@ export const store = {
   async signIn(idOrEmail, password) {
     const d = db();
     const key = idOrEmail.trim().toUpperCase();
-    const p = d.profiles.find((x) => x.member_no.toUpperCase() === key || (d.emails[x.id] || '').toUpperCase() === key);
+    const p = d.profiles.find((x) => (x.member_no || '').toUpperCase() === key || (d.emails[x.id] || '').toUpperCase() === key);
     const expected = p && (d.passwords[p.id] || DEMO_PASSWORD);
-    if (!p || password !== expected) throw new Error('Membership number or password not recognised.');
+    if (!p || password !== expected) throw new Error('Email or password not recognised.');
     d.session = p.id;
     write(d);
   },
