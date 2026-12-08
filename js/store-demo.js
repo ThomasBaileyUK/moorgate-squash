@@ -1,6 +1,8 @@
 // Demo data layer: same interface as store-supabase.js, kept in this browser only.
 // Used automatically when config.js has no Supabase keys.
 import { rateMatch } from './rating.js';
+const ALREADY = 'A result for this match has already been reported. It just needs confirming.';
+const NOPE = 'That couldn\u2019t be changed. It may already have been confirmed, removed or changed by someone else.';
 
 const KEY = 'msq-demo-v4';
 const DEMO_PASSWORD = 'squash';
@@ -217,7 +219,17 @@ function tick(d) {
   }
   for (const l of d.leagues.filter((x) => x.format === 'box' && x.status === 'active' && x.auto_advance && x.current_round > 0)) {
     const r = d.rounds.find((x) => x.league_id === l.id && x.number === l.current_round);
-    if (r && r.status === 'active' && r.ends_on < today) advanceBox(d, l.id);
+    if (!(r && r.status === 'active' && r.ends_on < today)) continue;
+    const keep = structuredClone({ rounds: d.rounds, boxes: d.boxes, boxMembers: d.boxMembers, fixtures: d.fixtures, notifications: d.notifications });
+    try {
+      advanceBox(d, l.id);
+    } catch (e) {
+      // like the server: undo, stop retrying, and tell the organiser
+      Object.assign(d, keep);
+      const lg = d.leagues.find((x) => x.id === l.id);
+      lg.auto_advance = false;
+      notify(d, lg.created_by, 'league', `The next round of ${lg.name} couldn't start automatically (${e.message}). Open the league to sort it out.`, '#/league/' + lg.id);
+    }
   }
   const soon = (due) => due && addDays(due, -2) <= today && due >= today;
   for (const f of d.fixtures.filter((x) => x.status === 'open' && !x.reminded && soon(x.due_by))) {
@@ -751,7 +763,9 @@ export const store = {
   },
   async deleteGame(id) {
     const d = db();
+    const n = d.games.length;
     d.games = d.games.filter((g) => !(g.id === id && g.host_id === me(d)));
+    if (d.games.length === n) throw new Error(NOPE);
     write(d);
   },
   async joinGame(id) {
@@ -767,6 +781,7 @@ export const store = {
       if (g.invited_id === uid) return this.respondInvite(id, true);
       throw new Error('This game is a private invite');
     }
+    if (g.invite_status === 'declined' && (g.fixture_id || g.tmatch_id)) throw new Error('This proposed time was declined');
     g.joiner_id = uid;
     notify(d, g.host_id, 'joined', `${pname(d, uid)} joined your game on ${fmt(g.starts_at)}`, '#/game/' + id);
     write(d);
@@ -794,18 +809,20 @@ export const store = {
     } else if (m.fixture_id) {
       const f = d.fixtures.find((x) => x.id === m.fixture_id);
       if (!f || f.status !== 'open') throw new Error('This fixture has already been played');
+      if (d.matches.some((x) => x.fixture_id === f.id && x.status !== 'disputed')) throw new Error(ALREADY);
       if (!pair(f.p1_id, f.p2_id)) throw new Error('Those players are not in this fixture');
       m.league_id = f.league_id;
       m.competitive = d.leagues.find((x) => x.id === f.league_id).rated;
     } else if (m.tmatch_id) {
       const tm = d.tmatches.find((x) => x.id === m.tmatch_id);
       if (!tm || tm.winner_id) throw new Error('This tournament match is already decided');
+      if (d.matches.some((x) => x.tmatch_id === tm.id && x.status !== 'disputed')) throw new Error(ALREADY);
       if (!pair(tm.p1_id, tm.p2_id)) throw new Error('Those players are not in this tournament match');
       m.league_id = null;
       m.competitive = d.tournaments.find((x) => x.id === tm.tournament_id).rated;
     } else if (m.league_id) {
       const l = d.leagues.find((x) => x.id === m.league_id);
-      if (l.format === 'box') throw new Error('Box league results must be reported against a fixture');
+      if (l.format === 'box' || l.format === 'team') throw new Error('Results in this league must be reported against a fixture');
       const inL = (p) => d.members.some((x) => x.league_id === m.league_id && x.player_id === p);
       if (!inL(uid) || !inL(m.opponent_id)) throw new Error('Both players must be in the league');
       m.competitive = l.rated;
@@ -823,6 +840,9 @@ export const store = {
     if (!m) throw new Error('Match not found');
     if (m.opponent_id !== me(d)) throw new Error('Only the opponent can confirm this result');
     if (m.status === 'confirmed') throw new Error('Already confirmed');
+    if (m.status !== 'pending') throw new Error('This result was disputed. Ask your opponent to report it again.');
+    if (m.fixture_id && d.fixtures.find((f) => f.id === m.fixture_id)?.status !== 'open') throw new Error('This fixture has already been played');
+    if (m.tmatch_id && d.tmatches.find((t) => t.id === m.tmatch_id)?.winner_id) throw new Error('This tournament match is already decided');
     const a = d.profiles.find((p) => p.id === m.reporter_id);
     const b = d.profiles.find((p) => p.id === m.opponent_id);
     applyResult(m, a, b);
@@ -843,7 +863,9 @@ export const store = {
   async deleteMatch(id) {
     const d = db();
     const uid = me(d);
+    const n = d.matches.length;
     d.matches = d.matches.filter((m) => !(m.id === id && m.reporter_id === uid && m.status !== 'confirmed'));
+    if (d.matches.length === n) throw new Error(NOPE);
     write(d);
   },
 

@@ -11,6 +11,29 @@ function check({ data, error }) {
   return data;
 }
 
+// Updates and deletes blocked by row level security don't error, they just change nothing,
+// so ask for the changed rows back and say so instead of pretending it worked.
+async function changed(query, col = 'id') {
+  const rows = check(await query.select(col));
+  if (!rows || !rows.length) throw new Error('That couldn\u2019t be changed. It may already have been confirmed, removed or changed by someone else.');
+  return rows;
+}
+
+// Supabase returns at most 1,000 rows per request, so read big tables page by page
+// (box-league fixtures alone pass 1,000 within months). Key columns keep the paging stable.
+const PAGE = 1000;
+async function all(table, { order = [], key = ['id'], filter = (q) => q, max = Infinity } = {}) {
+  const out = [];
+  for (let from = 0; from < max; from += PAGE) {
+    let q = filter(sb.from(table).select('*'));
+    for (const [col, asc = true] of [...order, ...key.map((k) => [k])]) q = q.order(col, { ascending: asc });
+    const rows = check(await q.range(from, Math.min(from + PAGE, max) - 1));
+    out.push(...rows);
+    if (rows.length < PAGE) break;
+  }
+  return out;
+}
+
 let recoveryHandler = null;
 sb.auth.onAuthStateChange((event) => {
   if (event === 'PASSWORD_RECOVERY' && recoveryHandler) recoveryHandler();
@@ -42,11 +65,8 @@ export const store = {
   },
 
   async signIn(idOrEmail, password) {
-    let email = idOrEmail.trim();
-    if (!email.includes('@')) {
-      email = check(await sb.rpc('email_for_member', { p_member: email, p_password: password }));
-      if (!email) throw new Error('Email or password not recognised.');
-    }
+    const email = idOrEmail.trim().toLowerCase();
+    if (!email.includes('@')) throw new Error('Please sign in with your email address.');
     const { error } = await sb.auth.signInWithPassword({ email, password });
     if (error) throw new Error(/invalid login/i.test(error.message) ? 'Email or password not recognised.' : error.message);
   },
@@ -69,45 +89,28 @@ export const store = {
     const [profiles, games, matches, leagues, members, notifications,
       friends, rounds, boxes, boxMembers, fixtures, tournaments, entries, tmatches,
       teams, teamMembers, teamFixtures, joinCodes] = await Promise.all([
-      sb.from('profiles').select('*').order('level', { ascending: false }),
-      sb.from('games').select('*').gte('starts_at', since).order('starts_at'),
-      sb.from('matches').select('*').order('played_at', { ascending: false }).limit(3000),
-      sb.from('leagues').select('*').order('created_at', { ascending: false }),
-      sb.from('league_members').select('*'),
-      sb.from('notifications').select('*').order('created_at', { ascending: false }).limit(50),
-      sb.from('friends').select('*'),
-      sb.from('league_rounds').select('*').order('number'),
-      sb.from('league_boxes').select('*').order('box_no'),
-      sb.from('box_members').select('*'),
-      sb.from('league_fixtures').select('*'),
-      sb.from('tournaments').select('*').order('created_at', { ascending: false }),
-      sb.from('tournament_entries').select('*'),
-      sb.from('tournament_matches').select('*').order('round').order('slot'),
-      sb.from('teams').select('*').order('created_at'),
-      sb.from('team_members').select('*').order('rank'),
-      sb.from('team_fixtures').select('*').order('matchday'),
-      sb.from('join_codes').select('*'),
+      all('profiles', { order: [['level', false]] }),
+      all('games', { order: [['starts_at']], filter: (q) => q.gte('starts_at', since) }),
+      all('matches', { order: [['played_at', false]], max: 5000 }),
+      all('leagues', { order: [['created_at', false]] }),
+      all('league_members', { key: ['league_id', 'player_id'] }),
+      sb.from('notifications').select('*').order('created_at', { ascending: false }).limit(50).then(check),
+      all('friends', { key: ['user_id', 'friend_id'] }),
+      all('league_rounds', { order: [['number']] }),
+      all('league_boxes', { order: [['box_no']] }),
+      all('box_members', { key: ['box_id', 'player_id'] }),
+      all('league_fixtures'),
+      all('tournaments', { order: [['created_at', false]] }),
+      all('tournament_entries', { key: ['tournament_id', 'player_id'] }),
+      all('tournament_matches', { order: [['round'], ['slot']] }),
+      all('teams', { order: [['created_at']] }),
+      all('team_members', { order: [['rank']], key: ['team_id', 'player_id'] }),
+      all('team_fixtures', { order: [['matchday']] }),
+      all('join_codes', { key: ['code'] }),
     ]);
     return {
-      uid,
-      profiles: check(profiles),
-      games: check(games),
-      matches: check(matches),
-      leagues: check(leagues),
-      members: check(members),
-      notifications: check(notifications),
-      friends: check(friends),
-      rounds: check(rounds),
-      boxes: check(boxes),
-      boxMembers: check(boxMembers),
-      fixtures: check(fixtures),
-      tournaments: check(tournaments),
-      entries: check(entries),
-      tmatches: check(tmatches),
-      teams: check(teams),
-      teamMembers: check(teamMembers),
-      teamFixtures: check(teamFixtures),
-      joinCodes: check(joinCodes),
+      uid, profiles, games, matches, leagues, members, notifications, friends, rounds, boxes, boxMembers,
+      fixtures, tournaments, entries, tmatches, teams, teamMembers, teamFixtures, joinCodes,
     };
   },
 
@@ -120,8 +123,8 @@ export const store = {
     const uid = await this.userId();
     return check(await sb.from('games').insert({ ...g, host_id: uid }).select('id').single()).id;
   },
-  async updateGame(id, patch) { check(await sb.from('games').update(patch).eq('id', id)); },
-  async deleteGame(id) { check(await sb.from('games').delete().eq('id', id)); },
+  async updateGame(id, patch) { await changed(sb.from('games').update(patch).eq('id', id)); },
+  async deleteGame(id) { await changed(sb.from('games').delete().eq('id', id)); },
   async joinGame(id) { check(await sb.rpc('join_game', { p_game: id })); },
   async leaveGame(id) { check(await sb.rpc('leave_game', { p_game: id })); },
 
@@ -131,7 +134,7 @@ export const store = {
   },
   async confirmMatch(id) { check(await sb.rpc('confirm_match', { p_match: id })); },
   async disputeMatch(id) { check(await sb.rpc('dispute_match', { p_match: id })); },
-  async deleteMatch(id) { check(await sb.from('matches').delete().eq('id', id)); },
+  async deleteMatch(id) { await changed(sb.from('matches').delete().eq('id', id)); },
 
   async createLeague(l, joinSelf) {
     const uid = await this.userId();
@@ -139,12 +142,12 @@ export const store = {
     if (joinSelf && l.format !== 'team') await this.joinLeague(id);
     return id;
   },
-  async updateLeague(id, patch) { check(await sb.from('leagues').update(patch).eq('id', id)); },
-  async deleteLeague(id) { check(await sb.from('leagues').delete().eq('id', id)); },
+  async updateLeague(id, patch) { await changed(sb.from('leagues').update(patch).eq('id', id)); },
+  async deleteLeague(id) { await changed(sb.from('leagues').delete().eq('id', id)); },
   async joinLeague(id, code) { check(await sb.rpc('join_league', { p_league: id, p_code: code || null })); },
   async leaveLeague(id, playerId) {
     const uid = playerId || (await this.userId());
-    check(await sb.from('league_members').delete().eq('league_id', id).eq('player_id', uid));
+    await changed(sb.from('league_members').delete().eq('league_id', id).eq('player_id', uid), 'player_id');
   },
 
   // ----- friends -----
@@ -174,11 +177,11 @@ export const store = {
   async joinTournament(id, code) { check(await sb.rpc('join_tournament', { p_t: id, p_code: code || null })); },
   async leaveTournament(id, playerId) {
     const uid = playerId || (await this.userId());
-    check(await sb.from('tournament_entries').delete().eq('tournament_id', id).eq('player_id', uid));
+    await changed(sb.from('tournament_entries').delete().eq('tournament_id', id).eq('player_id', uid), 'player_id');
   },
   async startTournament(id) { check(await sb.rpc('start_tournament', { p_t: id })); },
   async awardWalkover(tmId, winnerId) { check(await sb.rpc('award_walkover', { p_tm: tmId, p_winner: winnerId })); },
-  async deleteTournament(id) { check(await sb.from('tournaments').delete().eq('id', id)); },
+  async deleteTournament(id) { await changed(sb.from('tournaments').delete().eq('id', id)); },
 
   // ----- private competitions -----
   async joinByCode(code) { return check(await sb.rpc('join_by_code', { p_code: code })); },

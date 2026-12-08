@@ -20,7 +20,7 @@ const CLUB = 'Virgin Active Moorgate';
 
 /** Escape text values (RFC 5545 §3.3.11). */
 function esc(s: string): string {
-  return s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r?\n/g, '\\n');
+  return s.replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r\n|\r|\n/g, '\\n');
 }
 
 /** Fold lines longer than 75 bytes (RFC 5545 §3.1). */
@@ -88,7 +88,8 @@ Deno.serve(async (req: Request) => {
   if (!/^[0-9a-f-]{36}$/i.test(token)) return new Response('Missing or invalid calendar link', { status: 400 });
 
   const supaUrl = Deno.env.get('SUPABASE_URL')!;
-  const anon = Deno.env.get('SUPABASE_ANON_KEY')!;
+  // APP_PUBLIC_KEY (optional secret) = the app's publishable key, for when legacy anon keys are switched off
+  const anon = Deno.env.get('APP_PUBLIC_KEY') ?? Deno.env.get('SUPABASE_ANON_KEY')!;
   const res = await fetch(`${supaUrl}/rest/v1/rpc/calendar_feed`, {
     method: 'POST',
     headers: { apikey: anon, Authorization: `Bearer ${anon}`, 'Content-Type': 'application/json' },

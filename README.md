@@ -30,7 +30,7 @@ Until you add Supabase keys, the app runs in **demo mode**: it's fully clickable
 | **Players** | Search, filter by level, by day or "free when I am" (availability grid), profiles with level chart, head-to-head and predicted win chance. |
 | **Rankings** | Whole club by level, established players only, or most active in the last 30 days. |
 
-Login is **membership number + password**. Members also give an email at sign-up, used only for password resets. Membership numbers aren't checked against Virgin Active (there's no public way to do that).
+Login is **email + password**. A membership number is optional at sign-up and only stops duplicate accounts. Membership numbers aren't checked against Virgin Active (there's no public way to do that).
 
 ---
 
@@ -67,10 +67,10 @@ Login is **membership number + password**. Members also give an email at sign-up
 
 ### 5. Make yourself admin (optional)
 
-Sign up in the app, then run this in the Supabase SQL Editor with your membership number:
+Sign up in the app, then run this in the Supabase SQL Editor with your email:
 
 ```sql
-update public.profiles set is_admin = true where member_no = '12345678';
+update public.profiles set is_admin = true where id = (select id from auth.users where email = 'you@example.com');
 ```
 
 Admins can delete any game or league.
@@ -92,6 +92,8 @@ You'll need the private setup sheet that came with this version (it holds your s
 1. **Edge Functions → Deploy a new function → Via Editor**. Name it `calendar`, replace the sample code with everything in `supabase/functions/calendar/index.ts`, and deploy.
 2. Open the `calendar` function's settings and turn **off** "Verify JWT" (calendar apps can't sign in; each player's link has its own secret).
 3. In the app: **Me → Add your games to your calendar**.
+
+**Later, if Supabase retires the old "anon" key:** both functions read the app's key from `SUPABASE_ANON_KEY`, which Supabase provides automatically. If push clean-up or the calendar stops working after Supabase switches off legacy keys, add a secret `APP_PUBLIC_KEY` set to your publishable key (`sb_publishable_…`, the same one in `js/config.js`).
 
 ---
 
@@ -133,6 +135,7 @@ supabase/functions/calendar/index.ts   the personal calendar feed (Supabase Edge
 
 ## Version history
 
+- **v3.2** (review and fixes): blocked a way for members to run script in other people's browsers (match scores and some names weren't escaped); locked every internal database function so nobody can send fake notifications; removed the old membership-number login (it allowed unlimited password guessing); stopped a fixture or knockout match being reported and confirmed twice; disputed results can now be re-reported; the hourly job keeps running even if one league can't start its next round; large tables load fully past 1,000 rows; half-filled forms are no longer wiped when the app refreshes in the background; game times always use UK time; sign-out fully clears the previous member's details; text length limits.
 - **v3**: team (company) leagues, private competitions with join codes, weekly match suggestions, call-outs, calendar feed.
 - **v2**: box leagues with promotion/relegation, knockout tournaments, challenges and invites, friends, push notifications, hourly availability.
 - **v1**: open courts, Padel-style levels, round-robin leagues, rankings.

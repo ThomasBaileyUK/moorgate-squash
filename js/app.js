@@ -15,7 +15,18 @@ const S = {
   rankFilter: 'all',
   busy: false,
   codes: {},          // join codes entered this session, by competition id
+  formDirty: false,   // a half-filled form is on screen: background refreshes wait
+  navs: 0,            // in-app page changes (so Back never leaves the app)
 };
+/** Forget everything that belonged to the previous account (sign out / switch player). */
+function resetUserState() {
+  Object.assign(S, {
+    codes: {}, calToken: undefined, calError: null, pushOn: false, justRead: null, joining: null,
+    playFilter: 'all', playerSearch: '', playerFilter: 'all', rankFilter: 'all', formDirty: false,
+  });
+}
+/** Only follow links inside the app (notifications come from the server). */
+const safeLink = (l) => (typeof l === 'string' && /^#\/[\w\-/?=&%.]*$/.test(l) ? l : '#/');
 const app = document.getElementById('app');
 const TZ = CONFIG.timeZone;
 
@@ -140,6 +151,23 @@ function ask(msg, yes = 'Yes', no = 'Not now') {
   });
 }
 
+/** A date + time on the club's clock (Europe/London) as a Date, whatever time zone the phone is set to. */
+function clubTime(date, time) {
+  const guess = new Date(`${date}T${time}:00Z`);
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+    timeZone: TZ, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  }).formatToParts(guess).map((x) => [x.type, x.value]));
+  const shown = Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour, +p.minute);
+  return new Date(guess.getTime() - (shown - guess.getTime()));
+}
+
+/** Phone numbers and emails become tappable; anything else is shown as plain text. */
+function contactLink(c) {
+  if (/^[+\d\s()-]{6,}$/.test(c)) return `<a href="tel:${esc(c.replace(/[\s()-]/g, ''))}">${esc(c)}</a>`;
+  if (/^[^\s@<>"']+@[^\s@<>"']+\.[a-z]{2,}$/i.test(c)) return `<a href="mailto:${esc(c)}">${esc(c)}</a>`;
+  return esc(c);
+}
+
 function bookingLink(iso) {
   return CONFIG.bookingUrl.replace('{date}', iso ? dayKey(iso) : dayKey(now()));
 }
@@ -152,13 +180,24 @@ function route() {
 }
 const go = (hash) => { if (location.hash === hash) render(); else location.hash = hash; };
 
-async function refresh() {
+async function refresh({ soft = false } = {}) {
+  const before = S.data?.uid;
   try {
     S.data = await store.load();
     if (S.data) S.data.profiles.forEach((p) => { p.availability = normAvail(p.availability); });
   } catch (e) {
-    toast(e.message, 'err');
+    if (!soft) toast(e.message, 'err');
   }
+  const after = S.data?.uid;
+  if (after !== before) {
+    resetUserState();
+    if (after) syncPush();
+  }
+  if (soft) softRender(); else { S.formDirty = false; render(); }
+}
+/** Re-render for background updates, unless someone is half-way through a form. */
+function softRender() {
+  if (S.formDirty || S.busy || document.querySelector('.sheet-wrap')) return;
   render();
 }
 
@@ -170,7 +209,6 @@ async function act(fn, okMsg, after) {
     const r = await fn();
     if (okMsg) toast(okMsg);
     await refresh();
-syncPush();
     if (after) after(r);
   } catch (e) {
     toast(e.message || String(e), 'err');
@@ -364,6 +402,9 @@ const fmtDate = (iso) => (iso ? new Date(iso + 'T12:00:00Z').toLocaleDateString(
 const daysLeft = (iso) => Math.round((new Date(iso + 'T23:59:59').getTime() - now()) / 864e5);
 const tourneyById = (id) => byId(S.data.tournaments || [], id);
 
+/** The unconfirmed result for a fixture: one waiting to be confirmed first, else a disputed one. */
+const openResult = (test) => S.data.matches.find((m) => test(m) && m.status === 'pending')
+  || S.data.matches.find((m) => test(m) && m.status === 'disputed');
 /** Box-league fixtures and knockout matches the current player still has to play. */
 function myMatchups() {
   const uid = S.data.uid;
@@ -377,7 +418,7 @@ function myMatchups() {
     out.push({ kind: 'fixture', id: f.id, opp: f.p1_id === uid ? f.p2_id : f.p1_id, due: f.due_by,
       title: `${l.name}${box ? ` · Box ${box.box_no}` : ''}`, link: `#/league/${l.id}`,
       propose: `#/new-game?fixture=${f.id}`, report: `#/report?fixture=${f.id}`,
-      pendingResult: S.data.matches.find((m) => m.fixture_id === f.id && m.status !== 'confirmed'),
+      pendingResult: openResult((m) => m.fixture_id === f.id),
       game: S.data.games.find((g) => g.fixture_id === f.id && g.status === 'open' && g.invite_status !== 'declined' && ts(g.starts_at) > now() - 3 * 36e5) });
   }
   for (const tm of S.data.tmatches || []) {
@@ -388,7 +429,7 @@ function myMatchups() {
     out.push({ kind: 'tm', id: tm.id, opp: tm.p1_id === uid ? tm.p2_id : tm.p1_id, due: tm.due_by,
       title: `${t.name} · ${roundName(tm.round, last)}`, link: `#/tournament/${t.id}`,
       propose: `#/new-game?tm=${tm.id}`, report: `#/report?tm=${tm.id}`,
-      pendingResult: S.data.matches.find((m) => m.tmatch_id === tm.id && m.status !== 'confirmed'),
+      pendingResult: openResult((m) => m.tmatch_id === tm.id),
       game: S.data.games.find((g) => g.tmatch_id === tm.id && g.status === 'open' && g.invite_status !== 'declined' && ts(g.starts_at) > now() - 3 * 36e5) });
   }
   return out.sort((a, b) => (a.due || '').localeCompare(b.due || ''));
@@ -412,7 +453,7 @@ function matchupCard(mu, { showTitle = true } = {}) {
       </div>
       <p class="small ${both.length ? '' : 'muted'}">${both.length ? `<b>You're both usually free:</b> ${esc(both.slice(0, 4).join(', '))}${both.length > 4 ? '…' : ''}` : `No shared free times on your profiles yet.${opp.contact ? ' Contact: ' + esc(opp.contact) : ''}`}</p>
       ${status}
-      ${mu.pendingResult ? '' : `<div class="btns">
+      ${mu.pendingResult?.status === 'pending' ? '' : `<div class="btns">
         ${mu.game ? '' : `<a class="btn sm primary" href="${mu.propose}">Propose a time</a>`}
         <a class="btn sm" href="${mu.report}">Report result</a>
       </div>`}
@@ -468,7 +509,9 @@ function layout(content, active) {
 }
 
 const empty = (msg, cta = '') => `<div class="empty"><p>${msg}</p>${cta}</div>`;
-const backLink = (href, label = 'Back') => `<a class="back" href="${href}">‹ ${label}</a>`;
+const backLink = (href, label = 'Back') => href === 'back'
+  ? `<a class="back" href="#/" data-action="back">‹ ${label}</a>`
+  : `<a class="back" href="${href}">‹ ${label}</a>`;
 
 // ---------------------------------------------------------------------
 // Auth
@@ -701,11 +744,12 @@ function icsFor(g) {
   const dt = (t) => new Date(t).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
   const end = ts(g.starts_at) + g.duration_min * 60000;
   const isHostOpen = g.host_id === S.data.uid && !g.joiner_id;
+  const tx = (v) => String(v).replace(/\\/g, '\\\\').replace(/;/g, '\\;').replace(/,/g, '\\,').replace(/\r\n|\r|\n/g, '\\n');
   const lines = [
     'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Moorgate Squash//EN', 'BEGIN:VEVENT',
     `UID:${g.id}@moorgate-squash`, `DTSTAMP:${dt(now())}`, `DTSTART:${dt(g.starts_at)}`, `DTEND:${dt(end)}`,
-    `SUMMARY:Squash${joiner ? ` – ${host.name} v ${joiner.name}` : ` (open court, host ${host.name})`}`,
-    `LOCATION:${CONFIG.clubName}${g.court ? ' – ' + g.court : ''}`,
+    `SUMMARY:${tx(`Squash${joiner ? ` – ${host.name} v ${joiner.name}` : ` (open court, host ${host.name})`}`)}`,
+    `LOCATION:${tx(`${CONFIG.clubName}${g.court ? ' – ' + g.court : ''}`)}`,
     `URL:${location.origin + location.pathname}#/game/${g.id}`,
     'BEGIN:VALARM', 'TRIGGER:-PT1H', 'ACTION:DISPLAY', 'DESCRIPTION:Squash in 1 hour', 'END:VALARM',
   ];
@@ -777,10 +821,15 @@ function gameView(id) {
     if (iHost || iJoined) actions.push(`<a class="btn wide" href="${icsFor(g)}" download="squash-${dayKey(g.starts_at)}.ics">Add to calendar</a>`);
     if (!joiner && !g.invited_id) actions.push(`<a class="btn wide whatsapp" href="https://wa.me/?text=${encodeURIComponent(shareText)}" target="_blank" rel="noopener">Share on WhatsApp</a>`);
   } else if (joiner && (iHost || iJoined)) {
-    const rep = reported || (g.fixture_id && S.data.matches.find((x) => x.fixture_id === g.fixture_id)) || (g.tmatch_id && S.data.matches.find((x) => x.tmatch_id === g.tmatch_id));
-    actions.push(rep
-      ? `<a class="btn wide" href="#/match/${rep.id}">View result</a>`
-      : `<a class="btn primary wide" href="#/report?${g.fixture_id ? 'fixture=' + g.fixture_id : g.tmatch_id ? 'tm=' + g.tmatch_id : 'game=' + g.id}">Report result</a>`);
+    // a disputed result doesn't count: let them report it again
+    const linked = (x) => x.game_id === g.id || (g.fixture_id && x.fixture_id === g.fixture_id) || (g.tmatch_id && x.tmatch_id === g.tmatch_id);
+    const live = S.data.matches.find((x) => linked(x) && x.status !== 'disputed');
+    const disputed = !live && S.data.matches.find((x) => linked(x) && x.status === 'disputed');
+    if (live) actions.push(`<a class="btn wide" href="#/match/${live.id}">View result</a>`);
+    else {
+      actions.push(`<a class="btn primary wide" href="#/report?${g.fixture_id ? 'fixture=' + g.fixture_id : g.tmatch_id ? 'tm=' + g.tmatch_id : 'game=' + g.id}">Report result</a>`);
+      if (disputed) actions.push(`<a class="btn wide" href="#/match/${disputed.id}">View the disputed result</a>`);
+    }
   }
 
   return layout(`
@@ -812,7 +861,7 @@ function gameView(id) {
       <section class="card">
         <h3>Contact</h3>
         ${[host, joiner].filter((p) => p.id !== m.id).map((p) => p.contact
-          ? `<p>${esc(p.name)}: <a href="${/^[+\d\s()-]+$/.test(p.contact) ? 'tel:' + p.contact.replace(/\s/g, '') : '#'}">${esc(p.contact)}</a></p>`
+          ? `<p>${esc(p.name)}: ${contactLink(p.contact)}</p>`
           : `<p class="muted small">${esc(p.name)} hasn't added contact details.</p>`).join('')}
       </section>` : ''}
     ${iHost && !cancelled && !started ? `<p class="small muted center"><a href="${bookingLink(g.starts_at)}" target="_blank" rel="noopener">Manage your booking in the Virgin Active booking site ↗</a></p>` : ''}
@@ -836,11 +885,11 @@ function newGameView(q) {
   if (fx) {
     const l = byId(S.data.leagues, fx.league_id);
     opp = P(fx.p1_id === m.id ? fx.p2_id : fx.p1_id); title = `Propose a time vs ${opp.name}`;
-    intro = `${esc(l.name)} match. ${opp.name.split(' ')[0]} gets an invite to accept or decline.`; comp = l.rated; lockType = true; due = fx.due_by;
+    intro = `${esc(l.name)} match. ${esc(opp.name.split(' ')[0])} gets an invite to accept or decline.`; comp = l.rated; lockType = true; due = fx.due_by;
   } else if (tm) {
     const t = tourneyById(tm.tournament_id);
     opp = P(tm.p1_id === m.id ? tm.p2_id : tm.p1_id); title = `Propose a time vs ${opp.name}`;
-    intro = `${esc(t.name)} match. ${opp.name.split(' ')[0]} gets an invite to accept or decline.`; comp = t.rated; lockType = true; due = tm.due_by;
+    intro = `${esc(t.name)} match. ${esc(opp.name.split(' ')[0])} gets an invite to accept or decline.`; comp = t.rated; lockType = true; due = tm.due_by;
   } else if (q.invite) {
     opp = P(q.invite);
     title = comp ? `Challenge ${opp.name}` : `Invite ${opp.name} to play`;
@@ -849,7 +898,7 @@ function newGameView(q) {
   const both = opp ? sharedTimes(m.availability, opp.availability) : [];
 
   return layout(`
-    ${backLink(opp ? 'javascript:history.back()' : '#/')}
+    ${backLink(opp ? 'back' : '#/')}
     <h1>${esc(title)}</h1>
     ${opp ? `<p class="muted small">${intro}</p>
       <p class="small">${both.length ? `<b>You're both usually free:</b> ${esc(both.slice(0, 5).join(', '))}` : 'No shared free times on your profiles yet.'}${due ? ` · <b>Play by ${fmtDate(due)}</b>` : ''}</p>`
@@ -1378,7 +1427,7 @@ function boxLeagueView(l) {
         <h2 class="sec">Your box</h2>
         ${boxTable(l, myBox, boxes.length, sizes, true)}
         ${myFx.length ? `<h3 class="subsec">Still to play</h3>${myFx.map((mu) => matchupCard(mu, { showTitle: false })).join('')}` : '<p class="muted">You\'ve played all your matches this round.</p>'}
-        ${playedFx.length ? `<h3 class="subsec">Played</h3><div class="list">${playedFx.map((f) => matchRow(byId(S.data.matches, f.match_id), m.id)).join('')}</div>` : ''}`
+        ${playedFx.length ? `<h3 class="subsec">Played</h3><div class="list">${playedFx.map((f) => byId(S.data.matches, f.match_id)).filter(Boolean).map((x) => matchRow(x, m.id)).join('')}</div>` : ''}`
       : inL ? `<div class="banner">You'll be placed in a box when round ${round.number + 1} starts.</div>` : ''}
       <h2 class="sec">${myBox ? 'All boxes' : 'Boxes'}</h2>
       <p class="small muted"><span class="key up"></span>promotion zone <span class="key down"></span>relegation zone · ▲▼ moved last round</p>
@@ -1828,7 +1877,7 @@ function matchView(id) {
     return `<span class="delta ${d > 0 ? 'up' : d < 0 ? 'down' : ''}">${lv(before)} → ${lv(after)} (${d >= 0 ? '+' : ''}${d.toFixed(2)})</span>`;
   };
   return layout(`
-    ${backLink('javascript:history.back()')}
+    ${backLink('back')}
     <section class="card matchhead">
       <p class="muted small">${fmtWhen(x.played_at)}${l ? ` · <a href="#/league/${l.id}">${esc(l.name)}</a>` : ''}${tny ? ` · <a href="#/tournament/${tny.id}">${esc(tny.name)}</a>` : ''} · ${x.competitive ? 'Competitive' : 'Friendly'}</p>
       <div class="mscore">
@@ -1836,13 +1885,14 @@ function matchView(id) {
         <div class="big">${x.reporter_games}<span>–</span>${x.opponent_games}</div>
         <a href="#/player/${b.id}" class="${aw ? '' : 'win'}">${avatar(b, 'lg')}<b>${esc(b.name)}</b>${ch(x.opponent_level_before, x.opponent_level_after)}</a>
       </div>
-      ${x.scores?.length ? `<p class="center">${x.scores.map(([p, q]) => `<span class="gs">${p}-${q}</span>`).join(' ')}</p>` : ''}
+      ${Array.isArray(x.scores) && x.scores.length ? `<p class="center">${x.scores.map((gs) => `<span class="gs">${esc(gs?.[0])}-${esc(gs?.[1])}</span>`).join(' ')}</p>` : ''}
       <p class="center status ${x.status}">${x.status === 'confirmed' ? '✓ Confirmed' : x.status === 'pending' ? `Waiting for ${esc(b.name)} to confirm` : 'Disputed'}</p>
     </section>
     <div class="stack">
-      ${x.opponent_id === m.id && x.status !== 'confirmed' ? `
+      ${x.opponent_id === m.id && x.status === 'pending' ? `
         <button class="btn primary wide" data-action="confirmMatch" data-id="${x.id}">Confirm result</button>
-        ${x.status === 'pending' ? `<button class="btn wide" data-action="disputeMatch" data-id="${x.id}">That's not right</button>` : ''}` : ''}
+        <button class="btn wide" data-action="disputeMatch" data-id="${x.id}">That's not right</button>` : ''}
+      ${x.status === 'disputed' ? `<p class="small muted center">${x.reporter_id === m.id ? 'Delete this result, agree the score, then report it again.' : `${esc(a.name)} needs to delete this result and report it again. You can also report it yourself.`}</p>` : ''}
       ${x.reporter_id === m.id && x.status !== 'confirmed' ? `<button class="btn wide danger" data-action="deleteMatch" data-id="${x.id}">Delete this result</button>` : ''}
     </div>
   `, '');
@@ -1923,7 +1973,7 @@ function notificationsView() {
     <h1>Notifications</h1>
     <div class="list">
       ${list.length ? list.map((n) => `
-        <a class="row card notif ${S.justRead?.has(n.id) ? 'unread' : ''}" href="${esc(n.link || '#/')}">
+        <a class="row card notif ${S.justRead?.has(n.id) ? 'unread' : ''}" href="${esc(safeLink(n.link))}">
           <span class="nicon">${icon[n.kind] || '•'}</span>
           <span class="grow">${esc(n.body)}<br><span class="small muted">${ago(n.created_at)}</span></span>
         </a>`).join('') : empty("You're all caught up.")}
@@ -1982,7 +2032,7 @@ async function syncPush() {
     const sub = await currentSubscription();
     S.pushOn = !!sub;
     if (sub) { const j = sub.toJSON(); await store.savePushSubscription(j.endpoint, j.keys.p256dh, j.keys.auth); }
-    render();
+    if (S.data) softRender();
   } catch { /* ignore */ }
 }
 function pushCard() {
@@ -2003,7 +2053,7 @@ function calendarCard() {
   if (DEMO) return '<section class="card calcard"><h3>Calendar</h3><p class="small muted">Once the app is connected to Supabase, your games and play-by dates can appear in your phone\'s calendar automatically.</p></section>';
   if (S.calToken === undefined) {
     S.calToken = null;
-    store.calendarToken().then((t) => { S.calToken = t; render(); }).catch((e) => { S.calToken = 'error'; S.calError = e.message; render(); });
+    store.calendarToken().then((t) => { S.calToken = t; softRender(); }).catch((e) => { S.calToken = 'error'; S.calError = e.message; softRender(); });
   }
   if (!S.calToken) return '<section class="card calcard"><h3>Calendar</h3><p class="small muted">Loading your calendar link…</p></section>';
   if (S.calToken === 'error') return `<section class="card calcard"><h3>Calendar</h3><p class="small muted">Calendar feed isn't set up yet (${esc(S.calError || '')}).</p></section>`;
@@ -2046,9 +2096,9 @@ const ICON = {
   tick: '<svg viewBox="0 0 24 24"><path d="m5 12.5 4.5 4.5L19 7.5"/></svg>',
 };
 let deferredInstall = null;
-window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; if (S.data) render(); });
+window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredInstall = e; if (S.data) softRender(); });
 window.addEventListener('appinstalled', () => { markInstalled(); });
-function markInstalled() { try { localStorage.setItem('msq-installed', '1'); } catch { /* ignore */ } deferredInstall = null; if (S.data) render(); }
+function markInstalled() { try { localStorage.setItem('msq-installed', '1'); } catch { /* ignore */ } deferredInstall = null; if (S.data) softRender(); }
 function appInstalled() {
   if (isStandalone()) { try { localStorage.setItem('msq-installed', '1'); } catch { /* ignore */ } return true; }
   try { return localStorage.getItem('msq-installed') === '1'; } catch { return false; }
@@ -2100,7 +2150,8 @@ function pushPrompt() {
   const st = pushSupport();
   let dismissed = false;
   try { dismissed = localStorage.getItem('msq-push-dismissed') === '1'; } catch { /* ignore */ }
-  if (dismissed || S.pushOn || !['ask', 'granted', 'install-first'].includes(st)) return '';
+  // On iPhone in Safari the install card already explains notifications need the home-screen app
+  if (dismissed || S.pushOn || !['ask', 'granted'].includes(st)) return '';
   return `
     <div class="alert card pushprompt">
       <b>Never miss a game</b>
@@ -2166,6 +2217,7 @@ function render() {
 // ---------------------------------------------------------------------
 const actions = {
   authMode: (el) => { S.authMode = el.dataset.mode; render(); },
+  back: () => { if (S.navs > 0) history.back(); else go('#/'); },
   demoLogin: (el) => act(() => store.signIn(el.dataset.id, store.demoPassword), null, () => go('#/')),
   playFilter: (el) => { S.playFilter = el.dataset.f; render(); },
   playerFilter: (el) => { S.playerFilter = el.dataset.f; render(); },
@@ -2265,8 +2317,13 @@ document.addEventListener('click', (e) => {
   if (a && navigator.clipboard) navigator.clipboard.writeText(a.dataset.copy).then(() => toast('Calendar link copied too, in case you need to paste it.')).catch(() => {});
 });
 
+const markDirty = (el) => {
+  const f = el.closest?.('form[data-form]');
+  if (f && !['joinCode'].includes(f.dataset.form)) S.formDirty = true;
+};
 document.addEventListener('input', (e) => {
   const el = e.target;
+  markDirty(el);
   if (el.matches('[data-assess]')) updateStartLevel();
   if (el.dataset.input === 'playerSearch') {
     S.playerSearch = el.value;
@@ -2280,6 +2337,7 @@ document.addEventListener('input', (e) => {
 
 document.addEventListener('change', (e) => {
   const el = e.target;
+  markDirty(el);
   if (el.matches('[data-assess]')) updateStartLevel();
   if (el.matches('[data-format]')) {
     const form = el.closest('form');
@@ -2298,7 +2356,7 @@ document.addEventListener('change', (e) => {
 });
 
 // ----- availability grid editing -----
-function setCell(c, on) { c.classList.toggle('on', on); c.setAttribute('aria-pressed', on); }
+function setCell(c, on) { c.classList.toggle('on', on); c.setAttribute('aria-pressed', on); markDirty(c); }
 let paint = null;        // true/false while dragging with a mouse
 let skipClick = false;   // the mouse already toggled on pointerdown
 document.addEventListener('pointerdown', (e) => {
@@ -2343,18 +2401,19 @@ function parseScores(str) {
 }
 
 const forms = {
-  signin: (f) => act(() => store.signIn(f.id.value, f.password.value), null, () => go('#/')),
+  // stay on the page they were opening (a join link, a notification), otherwise go home
+  signin: (f) => act(() => store.signIn(f.id.value, f.password.value), null, () => { if (['', 'me'].includes(route().view)) go('#/'); }),
   signup: (f) => {
     const level = updateStartLevel();
     act(() => store.signUp({ memberNo: f.memberNo.value, name: f.name.value, email: f.email.value, password: f.password.value, level }),
-      'Welcome to the club!', () => go('#/me'));
+      'Welcome to the club!', () => { if (route().view !== 'join') go('#/me'); });
   },
   forgot: (f) => act(() => store.resetPassword(f.email.value), 'If that email has an account, a reset link is on its way.'),
   newpass: (f) => act(async () => { await store.setNewPassword(f.password.value); S.authMode = 'signin'; }, 'Password updated.',
     () => { history.replaceState(null, '', location.pathname + '#/'); render(); }),
 
   newGame: (f) => {
-    const starts = new Date(`${f.date.value}T${f.time.value}`);
+    const starts = clubTime(f.date.value, f.time.value);
     if (starts.getTime() < now()) return toast('That time has already passed.', 'err');
     const lmin = f.lmin ? Number(f.lmin.value) : 0.5, lmax = f.lmax ? Number(f.lmax.value) : 7;
     if (lmin > lmax) return toast('Lowest level must be below highest level.', 'err');
@@ -2419,6 +2478,9 @@ const forms = {
       return toast(`In best of ${bestOf}, the winner needs exactly ${need} games.`, 'err');
     }
     const scores = parseScores(f.scores.value);
+    if (scores && scores.some((g) => g.length !== 2 || g.some((n) => !Number.isInteger(n) || n < 0 || n > 99) || g[0] === g[1])) {
+      return toast('Write game scores like 11-7, 9-11, 11-5 (your points first).', 'err');
+    }
     if (scores) {
       if (scores.length !== my + their) return toast(`You entered ${scores.length} game scores but ${my + their} games were played.`, 'err');
       const w = scores.filter(([a, b]) => a > b).length;
@@ -2450,14 +2512,15 @@ document.addEventListener('submit', (e) => {
   forms[f.dataset.form]?.(f);
 });
 
-window.addEventListener('hashchange', () => { render(); window.scrollTo(0, 0); });
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.data) refresh(); });
+window.addEventListener('hashchange', () => { S.navs++; S.formDirty = false; render(); window.scrollTo(0, 0); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && S.data) refresh({ soft: true }); });
 
 store.onPasswordRecovery(() => { S.authMode = 'recovery'; render(); });
 
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
+  // A push arrived while the app is open: fetch the news without disturbing what's on screen
+  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.type === 'push' && S.data) refresh({ soft: true }); });
 }
 
 await refresh();
-syncPush();

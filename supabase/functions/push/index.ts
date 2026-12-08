@@ -112,6 +112,7 @@ Deno.serve(async (req: Request) => {
   const payload = JSON.stringify({ title, body, url, tag });
   const gone: string[] = [];
   const results = await Promise.all((subscriptions as Sub[]).map(async (s) => {
+    if (!/^https:\/\//.test(s.endpoint ?? '')) return 'skipped';   // push services are always https
     try {
       const status = await sendPush(s, payload, vapid);
       if (status === 404 || status === 410) gone.push(s.endpoint); // device unsubscribed or app removed
@@ -123,7 +124,8 @@ Deno.serve(async (req: Request) => {
 
   // Forget devices that no longer accept pushes (best effort)
   const supaUrl = Deno.env.get('SUPABASE_URL');
-  const anon = Deno.env.get('SUPABASE_ANON_KEY');
+  // APP_PUBLIC_KEY (optional secret) = the app's publishable key, for when legacy anon keys are switched off
+  const anon = Deno.env.get('APP_PUBLIC_KEY') ?? Deno.env.get('SUPABASE_ANON_KEY');
   if (gone.length && supaUrl && anon) {
     try {
       await fetch(`${supaUrl}/rest/v1/rpc/prune_push_subscriptions`, {

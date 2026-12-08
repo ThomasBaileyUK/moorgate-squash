@@ -350,28 +350,18 @@ create trigger on_auth_user_created after insert on auth.users
   for each row execute function public.handle_new_user();
 
 -- ---------------------------------------------------------------------
--- Log in with membership number: returns the account email ONLY when the
--- password is right, so membership numbers can't be used to harvest emails.
+-- Membership numbers are optional and only used to stop duplicates.
+-- (v3.2: the old 'log in with membership number' function is removed:
+--  it let anyone guess passwords without Supabase's rate limits.)
 -- ---------------------------------------------------------------------
-
-create or replace function public.email_for_member(p_member text, p_password text)
-returns text language plpgsql security definer set search_path = public, extensions as $$
-declare v_email text; v_hash text;
-begin
-  select au.email, au.encrypted_password into v_email, v_hash
-  from auth.users au join public.profiles p on p.id = au.id
-  where upper(p.member_no) = upper(trim(p_member));
-  if v_email is null or v_hash is null then return null; end if;
-  if v_hash = crypt(p_password, v_hash) then return v_email; end if;
-  return null;
-end $$;
+drop function if exists public.email_for_member(text, text);
 
 create or replace function public.member_no_taken(p_member text)
 returns boolean language sql stable security definer set search_path = public as $$
   select exists (select 1 from public.profiles where upper(member_no) = upper(trim(p_member)));
 $$;
 
-grant execute on function public.email_for_member(text, text), public.member_no_taken(text) to anon, authenticated;
+grant execute on function public.member_no_taken(text) to anon, authenticated;
 
 -- ---------------------------------------------------------------------
 -- Games: join / leave (RPC so players can't edit other columns)
@@ -392,6 +382,9 @@ begin
       perform public.respond_invite(p_game, true); return;
     end if;
     raise exception 'This game is a private invite';
+  end if;
+  if g.invite_status = 'declined' and (g.fixture_id is not null or g.tmatch_id is not null) then
+    raise exception 'This proposed time was declined';
   end if;
   update public.games set joiner_id = auth.uid() where id = p_game;
   perform public.notify(g.host_id, 'joined',
@@ -473,6 +466,9 @@ begin
   if new.fixture_id is not null then
     select * into f from public.league_fixtures where id = new.fixture_id;
     if not found or f.status <> 'open' then raise exception 'This fixture has already been played'; end if;
+    if exists (select 1 from public.matches x where x.fixture_id = f.id and x.status <> 'disputed') then
+      raise exception 'A result for this match has already been reported. It just needs confirming.';
+    end if;
     if not ((f.p1_id = new.reporter_id and f.p2_id = new.opponent_id) or (f.p2_id = new.reporter_id and f.p1_id = new.opponent_id)) then
       raise exception 'Those players are not in this fixture';
     end if;
@@ -484,6 +480,9 @@ begin
   if new.tmatch_id is not null then
     select * into tm from public.tournament_matches where id = new.tmatch_id;
     if not found or tm.winner_id is not null then raise exception 'This tournament match is already decided'; end if;
+    if exists (select 1 from public.matches x where x.tmatch_id = tm.id and x.status <> 'disputed') then
+      raise exception 'A result for this match has already been reported. It just needs confirming.';
+    end if;
     if not ((tm.p1_id = new.reporter_id and tm.p2_id = new.opponent_id) or (tm.p2_id = new.reporter_id and tm.p1_id = new.opponent_id)) then
       raise exception 'Those players are not in this tournament match';
     end if;
@@ -537,6 +536,13 @@ begin
   if not found then raise exception 'Match not found'; end if;
   if m.opponent_id <> auth.uid() then raise exception 'Only the opponent can confirm this result'; end if;
   if m.status = 'confirmed' then raise exception 'Already confirmed'; end if;
+  if m.status <> 'pending' then raise exception 'This result was disputed. Ask your opponent to report it again.'; end if;
+  if m.fixture_id is not null and exists (select 1 from public.league_fixtures f where f.id = m.fixture_id and f.status <> 'open') then
+    raise exception 'This fixture has already been played';
+  end if;
+  if m.tmatch_id is not null and exists (select 1 from public.tournament_matches t where t.id = m.tmatch_id and t.winner_id is not null) then
+    raise exception 'This tournament match is already decided';
+  end if;
 
   select * into a from public.profiles where id = m.reporter_id for update;
   select * into b from public.profiles where id = m.opponent_id for update;
@@ -958,6 +964,7 @@ returns void language plpgsql security definer set search_path = public as $$
 declare tm public.tournament_matches; nxt public.tournament_matches; t public.tournaments; last_round int;
 begin
   select * into tm from public.tournament_matches where id = p_tm for update;
+  if tm.winner_id is not null then raise exception 'This tournament match is already decided'; end if;
   select * into t from public.tournaments where id = tm.tournament_id for update;
   update public.tournament_matches set winner_id = p_winner where id = p_tm;
   select max(round) into last_round from public.tournament_matches where tournament_id = t.id;
@@ -1102,7 +1109,17 @@ begin
     select lg.id from public.leagues lg join public.league_rounds r on r.league_id = lg.id and r.number = lg.current_round
     where lg.format = 'box' and lg.status = 'active' and lg.auto_advance and r.status = 'active' and r.ends_on < today
   loop
-    perform public.advance_box_league_internal(l.id);
+    begin
+      perform public.advance_box_league_internal(l.id);
+    exception when others then
+      -- e.g. too few players left: stop retrying every hour and tell the organiser
+      raise warning 'box league % not advanced: %', l.id, sqlerrm;
+      update public.leagues set auto_advance = false where id = l.id;
+      perform public.notify(lg.created_by, 'league',
+        'The next round of ' || lg.name || ' couldn''t start automatically (' || sqlerrm || '). Open the league to sort it out.',
+        '#/league/' || lg.id)
+      from public.leagues lg where lg.id = l.id;
+    end;
   end loop;
 
   for f in
@@ -1162,12 +1179,19 @@ language sql immutable as $$
     else 'Moorgate Squash' end;
 $$;
 
+drop function if exists public.save_push_subscription(text, text, text);
 create or replace function public.save_push_subscription(p_endpoint text, p_p256dh text, p_auth text)
-returns void language sql security definer set search_path = public as $$
+returns void language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null then raise exception 'Sign in first'; end if;
+  -- real push services only use https; this also stops the push function being pointed at other addresses
+  if p_endpoint !~ '^https://[^/\s]+/' or length(p_endpoint) > 1000 or length(p_p256dh) > 200 or length(p_auth) > 100 then
+    raise exception 'That push subscription doesn''t look right';
+  end if;
   insert into public.push_subscriptions (user_id, endpoint, p256dh, auth)
   values (auth.uid(), p_endpoint, p_p256dh, p_auth)
   on conflict (endpoint) do update set user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth;
-$$;
+end $$;
 
 create or replace function public.remove_push_subscription(p_endpoint text)
 returns void language sql security definer set search_path = public as $$
@@ -1765,8 +1789,14 @@ end $$;
 create or replace function public.competition_tick_v3() returns void
 language plpgsql security definer set search_path = public as $$
 begin
-  perform public.competition_tick();
-  perform public.announce_matchdays();
+  begin
+    perform public.competition_tick();
+  exception when others then raise warning 'competition_tick failed: %', sqlerrm;
+  end;
+  begin
+    perform public.announce_matchdays();
+  exception when others then raise warning 'announce_matchdays failed: %', sqlerrm;
+  end;
 end $$;
 
 do $$
@@ -1815,3 +1845,63 @@ grant execute on function public.new_join_code(text, uuid), public.join_by_code(
   public.my_calendar_token(), public.reset_calendar_token() to authenticated;
 grant execute on function public.calendar_feed(uuid) to anon, authenticated;
 revoke execute on function public.competition_tick_v3(), public.announce_matchdays() from public, anon, authenticated;
+
+-- ----- v3.2: sensible text lengths (everyone downloads these, so no giant values) ----
+do $$
+declare c record;
+begin
+  for c in select * from (values
+    ('profiles', 'profiles_name_len', 'char_length(name) between 1 and 60'),
+    ('profiles', 'profiles_contact_len', 'char_length(contact) <= 120'),
+    ('profiles', 'profiles_bio_len', 'char_length(bio) <= 500'),
+    ('profiles', 'profiles_avail_len', 'cardinality(availability) <= 200'),
+    ('games', 'games_notes_len', 'char_length(notes) <= 500'),
+    ('games', 'games_court_len', 'char_length(court) <= 40'),
+    ('leagues', 'leagues_name_len', 'char_length(name) between 1 and 80'),
+    ('leagues', 'leagues_text_len', 'char_length(description) <= 2000 and char_length(rules) <= 4000'),
+    ('tournaments', 'tournaments_name_len', 'char_length(name) between 1 and 80'),
+    ('tournaments', 'tournaments_text_len', 'char_length(description) <= 2000 and char_length(rules) <= 4000'),
+    ('teams', 'teams_name_len', 'char_length(name) between 1 and 60'),
+    ('matches', 'matches_scores_len', 'scores is null or (jsonb_typeof(scores) = ''array'' and jsonb_array_length(scores) <= 5)')
+  ) as t(tbl, name, expr)
+  loop
+    if not exists (select 1 from pg_constraint where conname = c.name) then
+      -- NOT VALID: existing rows are left alone, new and edited rows must fit
+      execute format('alter table public.%I add constraint %I check (%s) not valid', c.tbl, c.name, c.expr);
+    end if;
+  end loop;
+end $$;
+
+-- ----- v3.2: function permissions (one allow-list, applied last) -------
+-- Every SECURITY DEFINER function is locked down, then only the ones the
+-- app (or the edge functions) call are opened again. Internal helpers such
+-- as notify_matchup can no longer be called from outside to send anyone
+-- a notification or push.
+do $$
+declare f regprocedure;
+begin
+  for f in
+    select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+    where n.nspname = 'public' and p.prosecdef and p.prorettype <> 'trigger'::regtype
+  loop
+    execute format('revoke execute on function %s from public, anon, authenticated', f);
+  end loop;
+end $$;
+
+grant execute on function
+  public.is_admin(), public.is_organiser(uuid),                                   -- used by row level security
+  public.join_game(uuid), public.leave_game(uuid), public.respond_invite(uuid, boolean), public.call_out(uuid),
+  public.join_league(uuid, text), public.start_box_league(uuid), public.advance_box_league(uuid),
+  public.confirm_match(uuid), public.dispute_match(uuid),
+  public.join_tournament(uuid, text), public.start_tournament(uuid), public.award_walkover(uuid, uuid),
+  public.new_join_code(text, uuid), public.join_by_code(text),
+  public.create_team(uuid, text, text), public.join_team(uuid, text), public.leave_team(uuid),
+  public.remove_team_member(uuid, uuid), public.set_team_order(uuid, uuid[]), public.start_team_league(uuid),
+  public.save_push_subscription(text, text, text), public.remove_push_subscription(text),
+  public.my_calendar_token(), public.reset_calendar_token(), public.member_no_taken(text)
+  to authenticated;
+grant execute on function
+  public.member_no_taken(text),                       -- sign-up form (before the account exists)
+  public.calendar_feed(uuid),                         -- calendar function, by secret token
+  public.prune_push_subscriptions(text, text[])       -- push function, needs the push secret
+  to anon;
