@@ -5,8 +5,8 @@
 // ---------------------------------------------------------------------
 
 export const CONFIG = {
-  SUPABASE_URL: '',
-  SUPABASE_ANON_KEY: '',
+  SUPABASE_URL: 'https://bvydtnksemyndwlhvjuh.supabase.co',
+  SUPABASE_ANON_KEY: 'sb_publishable_YrVhiBmsE0_ucZBJwj-q0g_ePKZgt_k',
 
   appName: 'Moorgate Squash',
   clubName: 'Virgin Active Moorgate',
