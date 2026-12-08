@@ -18,7 +18,15 @@ Until you add Supabase keys, the app runs in **demo mode**: it's fully clickable
 | **24-hour reminder** | If nobody has joined your court 24 hours before play, you get a notification (and a banner on the home screen) reminding you to cancel the booking in the Virgin Active app. The calendar file you download also carries a 25-hour alert for open courts. |
 | **Results** | Report a score (best of 3 or 5, optional game scores). Your opponent confirms or disputes it; levels only change after they confirm. |
 | **Levels** | 0.5–7.0, like padel. Starting level from 4 sign-up questions. Beating a higher-rated player moves you more; 3–0 counts more than 3–2; a winner never drops. A reliability % shows how settled a level is (new players move faster). Friendly matches don't change levels. |
-| **Leagues** | Anyone can create one: name, day, time of day, level range, max players, best of 3/5, points for win, loss and per game, rated or friendly, start and end dates, house rules. Live standings, "your remaining fixtures", results list, organiser tools (remove players, finish or delete the league). |
+| **Leagues** | Anyone can create one. **Round robin**: everyone plays everyone, with live standings. **Box leagues**: players are grouped into boxes by level (3–8 per box), rounds last 1–6 weeks, and the top 1–2 in each box go up and the bottom 1–2 go down. New rounds start automatically. Every player gets their matchups, a play-by date and the times they're both usually free, plus a reminder 2 days before the deadline. |
+| **Knockout tournaments** | Draws of 4–32, seeded by level (top seeds kept apart, byes to the top seeds) or random. Each round has a deadline; winners move through the bracket automatically once results are confirmed. Organisers can award walkovers. |
+| **Challenges & friends** | Challenge a specific player (competitive) or invite them to a friendly. Only they can accept; if they decline, the court opens to everyone. Add friends to see their open courts first. Propose a time for any league or tournament match in one tap. |
+| **Push notifications** | Invites, joins, results to confirm, new matchups, deadlines and reminders arrive on the phone (Android, and iPhone with iOS 16.4+ once the app is on the home screen). |
+| **Team leagues (company v company)** | Companies enter a team; the captain ranks the players. Each fixture is played over 1–5 rubbers (No.1 v No.1, No.2 v No.2…) and the team winning most rubbers wins. Fixtures are scheduled automatically (byes for odd numbers), each matchday is announced to both teams, and there's a team table. |
+| **Private competitions** | Any league or knockout can be private, e.g. a company's internal championship. It gets a join code and an invite link (`…#/join/CODE`), and isn't shown to anyone else. |
+| **Match suggestions** | Every Monday morning each player gets their best-matched opponents (close in level, free at the same times, not played recently, friends get a boost). Also shown live on the Play page. Players can turn the Monday message off. |
+| **Call-outs** | A host with a booked court and no partner can ping players at that level who are usually free at that hour. Only for courts already booked, once per game. |
+| **Calendar feed** | Each player gets a private calendar link: booked games, open courts and play-by deadlines appear in their iPhone, Google or Outlook calendar and stay up to date. |
 | **Players** | Search, filter by level, by day or "free when I am" (availability grid), profiles with level chart, head-to-head and predicted win chance. |
 | **Rankings** | Whole club by level, established players only, or most active in the last 30 days. |
 
@@ -67,6 +75,24 @@ update public.profiles set is_admin = true where member_no = '12345678';
 
 Admins can delete any game or league.
 
+### 6. Turn on push notifications (one-off, about 10 minutes)
+
+You'll need the private setup sheet that came with this version (it holds your secret keys; never put it on GitHub).
+
+1. **Database → Extensions**: enable **pg_net** (and **pg_cron** if it isn't on yet).
+2. **SQL Editor**: run the latest `supabase/schema.sql` again. It's safe to re-run and keeps your data.
+3. **Edge Functions → Deploy a new function → Via Editor**. Name it `push`, replace the sample code with everything in `supabase/functions/push/index.ts`, and deploy.
+4. Open the `push` function's settings and turn **off** "Verify JWT" (the function checks its own secret instead).
+5. **Edge Functions → Secrets**: add `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` and `PUSH_SECRET` from the setup sheet.
+6. **SQL Editor**: run the short "connect the database to the push function" snippet from the setup sheet.
+7. On your phone, open the app (from the home screen on iPhone), go to **Me → Notifications → Turn on**.
+
+### 7. Turn on the calendar feed (one-off, about 3 minutes)
+
+1. **Edge Functions → Deploy a new function → Via Editor**. Name it `calendar`, replace the sample code with everything in `supabase/functions/calendar/index.ts`, and deploy.
+2. Open the `calendar` function's settings and turn **off** "Verify JWT" (calendar apps can't sign in; each player's link has its own secret).
+3. In the app: **Me → Add your games to your calendar**.
+
 ---
 
 ## Running it day to day
@@ -100,13 +126,13 @@ js/app.js              all screens
 js/rating.js           level model and sign-up questions
 js/store-supabase.js   live data
 js/store-demo.js       demo data (used when no keys are set)
-supabase/schema.sql    database tables, security rules, reminder job
+supabase/schema.sql    database tables, security rules, hourly jobs (re-run it after each update)
+supabase/functions/push/index.ts       the push notification sender (Supabase Edge Function)
+supabase/functions/calendar/index.ts   the personal calendar feed (Supabase Edge Function)
 ```
 
-## Ideas for version 2
+## Version history
 
-- Push notifications on iPhone (supported for home-screen web apps on iOS 16.4+; needs a small Supabase Edge Function)
-- Direct challenges and invites to a specific player
-- Knockout tournaments with a draw
-- Box leagues with automatic promotion and relegation between boxes
-- Doubles
+- **v3**: team (company) leagues, private competitions with join codes, weekly match suggestions, call-outs, calendar feed.
+- **v2**: box leagues with promotion/relegation, knockout tournaments, challenges and invites, friends, push notifications, hourly availability.
+- **v1**: open courts, Padel-style levels, round-robin leagues, rankings.

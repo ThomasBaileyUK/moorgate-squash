@@ -1,5 +1,5 @@
 // Network first, so members always get the latest version; falls back to cache when offline.
-const CACHE = 'msq-v1';
+const CACHE = 'msq-v2';
 const SHELL = ['./', './index.html', './styles.css', './js/app.js', './js/config.js', './js/rating.js',
   './js/store-demo.js', './js/store-supabase.js', './manifest.webmanifest', './icons/icon-192.png'];
 
@@ -24,4 +24,32 @@ self.addEventListener('fetch', (e) => {
       })
       .catch(() => caches.match(e.request).then((r) => r || caches.match('./index.html'))),
   );
+});
+
+// ----- push notifications -----
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch { d = { body: e.data ? e.data.text() : '' }; }
+  e.waitUntil(self.registration.showNotification(d.title || 'Moorgate Squash', {
+    body: d.body || '',
+    icon: 'icons/icon-192.png',
+    badge: 'icons/icon-192.png',
+    tag: d.tag,
+    data: { url: d.url || '#/' },
+  }));
+});
+
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const target = new URL(e.notification.data?.url || '#/', self.registration.scope).href;
+  e.waitUntil((async () => {
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    for (const w of wins) {
+      if ('focus' in w) {
+        try { await w.navigate(target); } catch { /* ignore */ }
+        return w.focus();
+      }
+    }
+    return self.clients.openWindow(target);
+  })());
 });

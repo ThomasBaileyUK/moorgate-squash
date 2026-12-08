@@ -15,6 +15,9 @@ export const CONFIG = {
   // Court booking link. {date} is replaced with YYYY-MM-DD.
   bookingUrl: 'https://virginactive.exerp.site/resource-booking?center=59&date={date}&activityId=65001',
 
+  // Public key for push notifications (safe to share; the private key lives in Supabase secrets).
+  VAPID_PUBLIC_KEY: 'BLc_HFskcaGMGaupRwmuRc427qAYe2_glmCtwjxQJZhvABvG6r3E-b2C9kL8YBhHZkiEVtbVgzb5G5SZtnyZdI4',
+
   courts: ['Court 1', 'Court 2', 'Court 3'],
   defaultDuration: 45,
 };
