@@ -212,14 +212,20 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--i
 .spark .area { fill: var(--red-soft); opacity: .7; }
 .spark .pt { fill: var(--red); }
 .sparkaxis { display: flex; justify-content: space-between; margin-top: 4px; }
-.avail { display: grid; grid-template-columns: 64px repeat(7, 1fr); gap: 4px; align-items: center; }
-.avail .dh { text-align: center; font-size: .72rem; font-weight: 700; color: var(--muted); }
-.avail .sh { font-size: .78rem; font-weight: 700; display: flex; flex-direction: column; }
-.avail .sh small { font-weight: 500; color: var(--muted); font-size: .65rem; }
-.avail .cell { height: 32px; border-radius: 7px; background: var(--wall); border: 1.5px solid var(--line); display: block; cursor: default; }
-.avail label.cell { cursor: pointer; }
+.avail { display: grid; grid-template-columns: 46px repeat(7, minmax(0, 1fr)); gap: 3px; align-items: center; }
+.avail .dh { text-align: center; font-size: .72rem; font-weight: 700; color: var(--muted); padding: 4px 0; }
+.avail .sh { font-size: .7rem; font-weight: 700; color: var(--ink-2); text-align: right; padding-right: 4px; white-space: nowrap; }
+.avail .cell { height: 26px; border-radius: 6px; background: var(--wall); border: 1.5px solid var(--line); display: block; padding: 0; min-height: 0; }
+.avail.view .cell { height: 14px; border-radius: 4px; border-width: 1px; }
+.avail.view .sh { font-size: .62rem; font-weight: 600; color: var(--muted); }
 .avail .cell.on { background: var(--green); border-color: var(--green); }
-.avail .cell input { opacity: 0; width: 1px; height: 1px; min-height: 0; padding: 0; }
+.avail.edit button { font: inherit; cursor: pointer; background-color: transparent; border-radius: 6px; }
+.avail.edit .cell { background: var(--wall); user-select: none; -webkit-user-select: none; touch-action: manipulation; }
+.avail.edit .cell.on { background: var(--green); }
+.avail.edit .dh, .avail.edit .sh { border: 0; }
+.avail.edit .dh:hover, .avail.edit .sh:hover { background: var(--wall); color: var(--ink); }
+.availtools { display: flex; justify-content: space-between; gap: 10px; align-items: center; margin-top: 8px; }
+.linkbtn { font: inherit; font-weight: 600; color: var(--blue); background: none; border: 0; padding: 6px 0; cursor: pointer; white-space: nowrap; }
 .match .res { flex: none; width: 32px; height: 32px; border-radius: 8px; display: grid; place-items: center; font-weight: 800; color: #fff; }
 .res.w { background: var(--green); } .res.l { background: var(--red); } .res.pend { background: var(--line); color: var(--muted); }
 .delta { font-weight: 700; font-size: .82rem; font-variant-numeric: tabular-nums; color: var(--muted); }
